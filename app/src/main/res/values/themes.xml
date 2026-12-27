@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.StudioMusical" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E0B16</item>
+        <item name="android:statusBarColor">#0E0B16</item>
+        <item name="android:navigationBarColor">#0E0B16</item>
+    </style>
+
+    <style name="Theme.StudioMusical.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#0E0B16</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/Theme.StudioMusical</item>
+    </style>
+</resources>

@@ -1,0 +1,208 @@
+#include "AudioEngine.h"
+#include <algorithm>
+#include <android/log.h>
+
+#define LOG_TAG "StudioMusicalAudio"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace studiomusical {
+
+AudioEngine::~AudioEngine() {
+    stop();
+}
+
+bool AudioEngine::start() {
+    oboe::AudioStreamBuilder outBuilder;
+    outBuilder.setDirection(oboe::Direction::Output)
+        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+        ->setSharingMode(oboe::SharingMode::Exclusive)
+        ->setFormat(oboe::AudioFormat::Float)
+        ->setChannelCount(kChannelCount)
+        ->setSampleRate(kSampleRate)
+        ->setDataCallback(this)
+        ->setErrorCallback(this);
+
+    oboe::Result result = outBuilder.openStream(mOutStream);
+    if (result != oboe::Result::OK) {
+        LOGE("Failed to open output stream: %s", oboe::convertToText(result));
+        return false;
+    }
+
+    auto latencyResult = mOutStream->calculateLatencyMillis();
+    if (latencyResult) {
+        mLatencyMs.store(static_cast<int32_t>(latencyResult.value()), std::memory_order_relaxed);
+    }
+
+    result = mOutStream->requestStart();
+    if (result != oboe::Result::OK) {
+        LOGE("Failed to start output stream: %s", oboe::convertToText(result));
+        return false;
+    }
+
+    LOGI("Oboe output stream started at %d Hz", mOutStream->getSampleRate());
+    return true;
+}
+
+void AudioEngine::stop() {
+    if (mOutStream) {
+        mOutStream->stop();
+        mOutStream->close();
+        mOutStream.reset();
+    }
+    if (mInStream) {
+        mInStream->stop();
+        mInStream->close();
+        mInStream.reset();
+    }
+}
+
+void AudioEngine::setPlaying(bool playing) {
+    mIsPlaying.store(playing, std::memory_order_relaxed);
+    if (!playing) {
+        mSampleCounter = 0;
+    }
+}
+
+void AudioEngine::setRecording(bool recording) {
+    mIsRecording.store(recording, std::memory_order_relaxed);
+}
+
+void AudioEngine::setMetronomeEnabled(bool enabled) {
+    mMetronomeEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setBpm(float bpm) {
+    mBpm.store(std::clamp(bpm, 40.0f, 240.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setMasterVolume(float volume) {
+    mMasterVolume.store(std::clamp(volume, 0.0f, 1.5f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setMonitorEnabled(bool enabled) {
+    mMonitorEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setAutoTuneAmount(float amount) {
+    mAutoTuneAmount.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::triggerPad(int32_t padIndex, float velocity) {
+    for (auto &v : mVoices) {
+        if (!v.active.load(std::memory_order_relaxed)) {
+            v.phase = 0.0f;
+            v.env = std::clamp(velocity, 0.1f, 1.0f);
+            v.type = padIndex % 4;
+            switch (v.type) {
+                case 0: // 808 / Kick
+                    v.freq = 55.0f;
+                    v.decay = 0.9994f;
+                    break;
+                case 1: // Snare
+                    v.freq = 180.0f;
+                    v.decay = 0.9988f;
+                    break;
+                case 2: // HiHat
+                    v.freq = 8000.0f;
+                    v.decay = 0.9975f;
+                    break;
+                default: // Synth / Pad
+                    v.freq = 220.0f * std::pow(2.0f, (padIndex % 12) / 12.0f);
+                    v.decay = 0.9996f;
+                    break;
+            }
+            v.active.store(true, std::memory_order_release);
+            break;
+        }
+    }
+}
+
+float AudioEngine::nextNoise() {
+    mNoiseSeed = mNoiseSeed * 1664525u + 1013904223u;
+    return static_cast<float>(static_cast<int32_t>(mNoiseSeed)) / 2147483648.0f;
+}
+
+float AudioEngine::softClip(float x) {
+    if (x > 0.95f) return 0.95f + 0.05f * std::tanh((x - 0.95f) * 20.0f);
+    if (x < -0.95f) return -0.95f + 0.05f * std::tanh((x + 0.95f) * 20.0f);
+    return x;
+}
+
+oboe::DataCallbackResult AudioEngine::onAudioReady(
+    oboe::AudioStream *audioStream,
+    void *audioData,
+    int32_t numFrames) {
+
+    auto *out = static_cast<float *>(audioData);
+    const bool playing = mIsPlaying.load(std::memory_order_relaxed);
+    const bool metro = mMetronomeEnabled.load(std::memory_order_relaxed);
+    const float bpm = mBpm.load(std::memory_order_relaxed);
+    const float masterVol = mMasterVolume.load(std::memory_order_relaxed);
+
+    const uint64_t samplesPerBeat = static_cast<uint64_t>((60.0f / bpm) * kSampleRate);
+    float peak = 0.0f;
+
+    for (int32_t i = 0; i < numFrames; ++i) {
+        float mix = 0.0f;
+
+        // Metronome click
+        if (playing && metro && samplesPerBeat > 0) {
+            if (mSampleCounter % samplesPerBeat == 0) {
+                mMetronomeEnv = 0.45f;
+                mMetronomePhase = 0.0f;
+                mMetronomeAccent = ((mSampleCounter / samplesPerBeat) % 4 == 0);
+            }
+            if (mMetronomeEnv > 0.001f) {
+                float clickFreq = mMetronomeAccent ? 1200.0f : 800.0f;
+                mMetronomePhase += 2.0f * 3.14159265f * clickFreq / kSampleRate;
+                mix += std::sin(mMetronomePhase) * mMetronomeEnv;
+                mMetronomeEnv *= 0.996f;
+            }
+            mSampleCounter++;
+        }
+
+        // Polyphonic drum/synth voices
+        for (auto &v : mVoices) {
+            if (v.active.load(std::memory_order_acquire)) {
+                float s = 0.0f;
+                if (v.type == 0) { // 808/Kick
+                    float f = v.freq * (1.0f + 2.0f * v.env * v.env);
+                    v.phase += 2.0f * 3.14159265f * f / kSampleRate;
+                    s = std::sin(v.phase) * v.env;
+                } else if (v.type == 1) { // Snare
+                    v.phase += 2.0f * 3.14159265f * v.freq / kSampleRate;
+                    s = (std::sin(v.phase) * 0.4f + nextNoise() * 0.6f) * v.env;
+                } else if (v.type == 2) { // HiHat
+                    s = nextNoise() * v.env * 0.5f;
+                } else { // Synth
+                    v.phase += 2.0f * 3.14159265f * v.freq / kSampleRate;
+                    s = std::sin(v.phase) * v.env * 0.6f;
+                }
+                mix += s;
+                v.env *= v.decay;
+                if (v.env < 0.0005f) {
+                    v.active.store(false, std::memory_order_release);
+                }
+            }
+        }
+
+        mix = softClip(mix * masterVol);
+        peak = std::max(peak, std::abs(mix));
+
+        out[i * 2] = mix;
+        out[i * 2 + 1] = mix;
+    }
+
+    mMasterPeak.store(peak, std::memory_order_relaxed);
+    return oboe::DataCallbackResult::Continue;
+}
+
+void AudioEngine::onErrorAfterClose(oboe::AudioStream *audioStream, oboe::Result error) {
+    LOGE("Oboe stream closed with error: %s", oboe::convertToText(error));
+    if (error == oboe::Result::ErrorDisconnected) {
+        start();
+    }
+}
+
+} // namespace studiomusical
