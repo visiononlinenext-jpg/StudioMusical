@@ -1,11 +1,21 @@
 package com.studiomusical.app.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.studiomusical.app.audio.AudioDeviceItem
+import com.studiomusical.app.audio.AudioDeviceManager
 import com.studiomusical.app.audio.NativeAudioEngine
+import com.studiomusical.app.audio.WavFileHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
 
 enum class StudioTab(val label: String) {
     PROJETS("Projets"),
@@ -18,11 +28,12 @@ enum class StudioTab(val label: String) {
 data class TrackState(
     val id: Int,
     val name: String,
-    val volume: Float = 0.8f,
+    val volume: Float = 0.85f,
     val pan: Float = 0.0f,
     val muted: Boolean = false,
     val solo: Boolean = false,
-    val armed: Boolean = false
+    val armed: Boolean = false,
+    val hasAudio: Boolean = false
 )
 
 data class StudioUiState(
@@ -35,13 +46,14 @@ data class StudioUiState(
     val metronomeEnabled: Boolean = true,
     val bpm: Int = 104,
     val musicalKey: String = "Sol majeur",
+    val playheadSeconds: Float = 0f,
     val masterVolume: Float = 0.85f,
-    val autoTuneRetuneSpeed: Float = 0.5f,
-    val autoTuneHumanize: Float = 0.2f,
-    val reverbAmount: Float = 0.25f,
-    val delayAmount: Float = 0.15f,
-    val compressorAmount: Float = 0.4f,
     val latencyMs: Int = 10,
+    val inputDevices: List<AudioDeviceItem> = emptyList(),
+    val outputDevices: List<AudioDeviceItem> = emptyList(),
+    val selectedInputId: Int? = null,
+    val selectedOutputId: Int? = null,
+    val showAudioRoutingDialog: Boolean = false,
     val sequencerGrid: List<List<Boolean>> = List(4) { track ->
         List(16) { step ->
             when (track) {
@@ -67,6 +79,20 @@ class StudioViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(StudioUiState())
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
+    private var beatSamples: FloatArray? = null
+
+    init {
+        viewModelScope.launch {
+            while (true) {
+                if (_uiState.value.isPlaying) {
+                    val sec = NativeAudioEngine.nativeGetPlayheadSeconds()
+                    _uiState.update { it.copy(playheadSeconds = sec) }
+                }
+                delay(50)
+            }
+        }
+    }
+
     fun startAudioEngine() {
         val ok = NativeAudioEngine.nativeStart()
         val latency = NativeAudioEngine.nativeGetLatencyMs()
@@ -77,6 +103,77 @@ class StudioViewModel : ViewModel() {
                 latencyMs = latency,
                 statusMessage = if (ok) "Oboe actif • Latence ${latency} ms" else "Erreur moteur audio"
             )
+        }
+    }
+
+    fun refreshAudioDevices(context: Context) {
+        val inputs = AudioDeviceManager.getInputDevices(context)
+        val outputs = AudioDeviceManager.getOutputDevices(context)
+        _uiState.update {
+            it.copy(
+                inputDevices = inputs,
+                outputDevices = outputs,
+                selectedInputId = it.selectedInputId ?: inputs.firstOrNull()?.id,
+                selectedOutputId = it.selectedOutputId ?: outputs.firstOrNull()?.id
+            )
+        }
+    }
+
+    fun setShowAudioRoutingDialog(show: Boolean) {
+        _uiState.update { it.copy(showAudioRoutingDialog = show) }
+    }
+
+    fun selectInputDevice(device: AudioDeviceItem) {
+        NativeAudioEngine.nativeSetInputDevice(device.id)
+        _uiState.update {
+            it.copy(
+                selectedInputId = device.id,
+                statusMessage = "Micro : ${device.name}"
+            )
+        }
+    }
+
+    fun selectOutputDevice(device: AudioDeviceItem) {
+        NativeAudioEngine.nativeSetOutputDevice(device.id)
+        val warn = if (device.isBluetooth) " (Attention : latence Bluetooth)" else if (device.isSpeaker) " (Risque de larsen en enregistrement)" else ""
+        _uiState.update {
+            it.copy(
+                selectedOutputId = device.id,
+                statusMessage = "Écoute : ${device.name}$warn"
+            )
+        }
+    }
+
+    fun importBeatFromUri(context: Context, uri: Uri) {
+        _uiState.update { it.copy(statusMessage = "Importation de l'instrumental en cours...") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val decoded = WavFileHelper.decodeUriToMonoFloat(context, uri)
+            if (decoded != null && decoded.isNotEmpty()) {
+                beatSamples = decoded
+                NativeAudioEngine.nativeLoadTrackAudio(0, decoded)
+                _uiState.update { state ->
+                    state.copy(
+                        tracks = state.tracks.map { if (it.id == 0) it.copy(hasAudio = true) else it },
+                        statusMessage = "Beat importé (${decoded.size / 48000}s) sur la piste Beat"
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(statusMessage = "Erreur : impossible de décoder ce fichier audio") }
+            }
+        }
+    }
+
+    fun exportMixdownWav(context: Context) {
+        val samples = beatSamples ?: FloatArray(48000 * 4) { 0f }
+        viewModelScope.launch(Dispatchers.IO) {
+            val outDir = context.getExternalFilesDir(null) ?: context.filesDir
+            val file = File(outDir, "${_uiState.value.projectName.replace(" ", "_")}_master.wav")
+            val ok = WavFileHelper.writeWav16(file, samples, 48000)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (ok) "Exporté : ${file.absolutePath}" else "Erreur lors de l'export WAV"
+                )
+            }
         }
     }
 
@@ -101,7 +198,7 @@ class StudioViewModel : ViewModel() {
     fun stop() {
         NativeAudioEngine.nativeSetPlaying(false)
         NativeAudioEngine.nativeSetRecording(false)
-        _uiState.update { it.copy(isPlaying = false, isRecording = false) }
+        _uiState.update { it.copy(isPlaying = false, isRecording = false, playheadSeconds = 0f) }
     }
 
     fun toggleRecord() {
@@ -185,19 +282,39 @@ class StudioViewModel : ViewModel() {
 
     fun updateTrackVolume(trackId: Int, volume: Float) {
         _uiState.update { state ->
-            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(volume = volume) else it })
+            val updated = state.tracks.map {
+                if (it.id == trackId) {
+                    NativeAudioEngine.nativeSetTrackParams(trackId, volume, it.muted, it.solo)
+                    it.copy(volume = volume)
+                } else it
+            }
+            state.copy(tracks = updated)
         }
     }
 
     fun toggleTrackMute(trackId: Int) {
         _uiState.update { state ->
-            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it })
+            val updated = state.tracks.map {
+                if (it.id == trackId) {
+                    val m = !it.muted
+                    NativeAudioEngine.nativeSetTrackParams(trackId, it.volume, m, it.solo)
+                    it.copy(muted = m)
+                } else it
+            }
+            state.copy(tracks = updated)
         }
     }
 
     fun toggleTrackSolo(trackId: Int) {
         _uiState.update { state ->
-            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(solo = !it.solo) else it })
+            val updated = state.tracks.map {
+                if (it.id == trackId) {
+                    val s = !it.solo
+                    NativeAudioEngine.nativeSetTrackParams(trackId, it.volume, it.muted, s)
+                    it.copy(solo = s)
+                } else it
+            }
+            state.copy(tracks = updated)
         }
     }
 

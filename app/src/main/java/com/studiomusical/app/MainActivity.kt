@@ -35,9 +35,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val importAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBeatFromUri(this, uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+
+        viewModel.refreshAudioDevices(this)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -50,6 +60,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             StudioMusicalTheme {
                 val state by viewModel.uiState.collectAsState()
+
+                if (state.showAudioRoutingDialog) {
+                    AudioRoutingDialog(
+                        state = state,
+                        onSelectInput = viewModel::selectInputDevice,
+                        onSelectOutput = viewModel::selectOutputDevice,
+                        onRefresh = { viewModel.refreshAudioDevices(this) },
+                        onDismiss = { viewModel.setShowAudioRoutingDialog(false) }
+                    )
+                }
+
                 Scaffold(
                     containerColor = BgDark,
                     bottomBar = {
@@ -61,7 +82,11 @@ class MainActivity : ComponentActivity() {
                                 onRecord = { viewModel.toggleRecord() },
                                 onLoop = { viewModel.toggleLoop() },
                                 onMetronome = { viewModel.toggleMetronome() },
-                                onBpmChange = { viewModel.setBpm(it) }
+                                onBpmChange = { viewModel.setBpm(it) },
+                                onOpenAudioRouting = {
+                                    viewModel.refreshAudioDevices(this@MainActivity)
+                                    viewModel.setShowAudioRoutingDialog(true)
+                                }
                             )
                             NavigationBar(containerColor = SurfaceDark) {
                                 StudioTab.entries.forEach { tab ->
@@ -85,16 +110,26 @@ class MainActivity : ComponentActivity() {
                 ) { innerPadding ->
                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         when (state.currentTab) {
-                            StudioTab.PROJETS -> ProjetsScreen(state, viewModel::selectTemplate)
+                            StudioTab.PROJETS -> ProjetsScreen(
+                                state = state,
+                                onSelectTemplate = viewModel::selectTemplate,
+                                onImportBeat = { importAudioLauncher.launch(arrayOf("audio/*")) }
+                            )
                             StudioTab.BEAT -> BeatScreen(state, viewModel::triggerPad, viewModel::toggleSequencerStep)
-                            StudioTab.STUDIO -> StudioScreen(state)
+                            StudioTab.STUDIO -> StudioScreen(
+                                state = state,
+                                onAddTrack = viewModel::addTrack,
+                                onToggleMute = viewModel::toggleTrackMute,
+                                onToggleSolo = viewModel::toggleTrackSolo
+                            )
                             StudioTab.VOIX -> VoixScreen(state)
                             StudioTab.MIX -> MixScreen(
                                 state = state,
                                 onTrackVolume = viewModel::updateTrackVolume,
                                 onToggleMute = viewModel::toggleTrackMute,
                                 onToggleSolo = viewModel::toggleTrackSolo,
-                                onMasterVolume = viewModel::setMasterVolume
+                                onMasterVolume = viewModel::setMasterVolume,
+                                onExportWav = { viewModel.exportMixdownWav(this@MainActivity) }
                             )
                         }
                     }

@@ -12,6 +12,24 @@ AudioEngine::~AudioEngine() {
     stop();
 }
 
+void AudioEngine::setInputDeviceId(int32_t deviceId) {
+    mInputDeviceId = deviceId;
+    if (mInStream) {
+        stopRecordingStream();
+        startRecordingStream();
+    }
+}
+
+void AudioEngine::setOutputDeviceId(int32_t deviceId) {
+    mOutputDeviceId = deviceId;
+    if (mOutStream) {
+        mOutStream->stop();
+        mOutStream->close();
+        mOutStream.reset();
+        start();
+    }
+}
+
 bool AudioEngine::start() {
     oboe::AudioStreamBuilder outBuilder;
     outBuilder.setDirection(oboe::Direction::Output)
@@ -22,6 +40,10 @@ bool AudioEngine::start() {
         ->setSampleRate(kSampleRate)
         ->setDataCallback(this)
         ->setErrorCallback(this);
+
+    if (mOutputDeviceId != oboe::kUnspecified) {
+        outBuilder.setDeviceId(mOutputDeviceId);
+    }
 
     oboe::Result result = outBuilder.openStream(mOutStream);
     if (result != oboe::Result::OK) {
@@ -55,6 +77,10 @@ bool AudioEngine::startRecordingStream() {
         ->setInputPreset(oboe::InputPreset::VoicePerformance)
         ->setDataCallback(this)
         ->setErrorCallback(this);
+
+    if (mInputDeviceId != oboe::kUnspecified) {
+        inBuilder.setDeviceId(mInputDeviceId);
+    }
 
     oboe::Result result = inBuilder.openStream(mInStream);
     if (result != oboe::Result::OK) {
@@ -94,7 +120,7 @@ void AudioEngine::stop() {
 void AudioEngine::setPlaying(bool playing) {
     mIsPlaying.store(playing, std::memory_order_relaxed);
     if (!playing) {
-        mSampleCounter = 0;
+        mSampleCounter.store(0, std::memory_order_relaxed);
         mCurrentStep.store(0, std::memory_order_relaxed);
     }
 }
@@ -132,6 +158,20 @@ void AudioEngine::setSequencerStep(int32_t track, int32_t step, bool active) {
     if (track >= 0 && track < kSeqTracks && step >= 0 && step < kSeqSteps) {
         mSeqGrid[track][step].store(active, std::memory_order_relaxed);
     }
+}
+
+void AudioEngine::loadTrackAudio(int32_t trackIndex, const float *data, int32_t numSamples) {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks || !data || numSamples <= 0) return;
+    mTracks[trackIndex].hasAudio.store(false, std::memory_order_release);
+    mTracks[trackIndex].samples.assign(data, data + numSamples);
+    mTracks[trackIndex].hasAudio.store(true, std::memory_order_release);
+}
+
+void AudioEngine::setTrackParams(int32_t trackIndex, float volume, bool muted, bool solo) {
+    if (trackIndex < 0 || trackIndex >= kMaxTracks) return;
+    mTracks[trackIndex].volume.store(std::clamp(volume, 0.0f, 1.5f), std::memory_order_relaxed);
+    mTracks[trackIndex].muted.store(muted, std::memory_order_relaxed);
+    mTracks[trackIndex].solo.store(solo, std::memory_order_relaxed);
 }
 
 int32_t AudioEngine::readRecordedSamples(float *dest, int32_t maxSamples) {
@@ -183,7 +223,6 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     void *audioData,
     int32_t numFrames) {
 
-    // Handle Input Stream (Microphone)
     if (audioStream == mInStream.get()) {
         const auto *in = static_cast<const float *>(audioData);
         float inPeak = 0.0f;
@@ -199,7 +238,6 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         return oboe::DataCallbackResult::Continue;
     }
 
-    // Handle Output Stream
     auto *out = static_cast<float *>(audioData);
     const bool playing = mIsPlaying.load(std::memory_order_relaxed);
     const bool metro = mMetronomeEnabled.load(std::memory_order_relaxed);
@@ -210,13 +248,34 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     const uint64_t samplesPerStep = std::max<uint64_t>(1, samplesPerBeat / 4);
     float peak = 0.0f;
 
+    bool anySolo = false;
+    for (int32_t t = 0; t < kMaxTracks; ++t) {
+        if (mTracks[t].solo.load(std::memory_order_relaxed)) {
+            anySolo = true;
+            break;
+        }
+    }
+
+    uint64_t counter = mSampleCounter.load(std::memory_order_relaxed);
+
     for (int32_t i = 0; i < numFrames; ++i) {
         float mix = 0.0f;
 
         if (playing) {
+            // Multitrack audio playback (imported beat + recorded vocals)
+            for (int32_t t = 0; t < kMaxTracks; ++t) {
+                if (!mTracks[t].hasAudio.load(std::memory_order_acquire)) continue;
+                bool muted = mTracks[t].muted.load(std::memory_order_relaxed);
+                bool solo = mTracks[t].solo.load(std::memory_order_relaxed);
+                if (muted || (anySolo && !solo)) continue;
+                if (counter < mTracks[t].samples.size()) {
+                    mix += mTracks[t].samples[counter] * mTracks[t].volume.load(std::memory_order_relaxed);
+                }
+            }
+
             // 16-step Sequencer trigger
-            if (mSampleCounter % samplesPerStep == 0) {
-                int32_t step = static_cast<int32_t>((mSampleCounter / samplesPerStep) % kSeqSteps);
+            if (counter % samplesPerStep == 0) {
+                int32_t step = static_cast<int32_t>((counter / samplesPerStep) % kSeqSteps);
                 mCurrentStep.store(step, std::memory_order_relaxed);
                 for (int32_t t = 0; t < kSeqTracks; ++t) {
                     if (mSeqGrid[t][step].load(std::memory_order_relaxed)) {
@@ -227,10 +286,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
             // Metronome click
             if (metro && samplesPerBeat > 0) {
-                if (mSampleCounter % samplesPerBeat == 0) {
+                if (counter % samplesPerBeat == 0) {
                     mMetronomeEnv = 0.45f;
                     mMetronomePhase = 0.0f;
-                    mMetronomeAccent = ((mSampleCounter / samplesPerBeat) % 4 == 0);
+                    mMetronomeAccent = ((counter / samplesPerBeat) % 4 == 0);
                 }
                 if (mMetronomeEnv > 0.001f) {
                     float clickFreq = mMetronomeAccent ? 1200.0f : 800.0f;
@@ -239,7 +298,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                     mMetronomeEnv *= 0.996f;
                 }
             }
-            mSampleCounter++;
+            counter++;
         }
 
         // Polyphonic drum/synth voices
@@ -274,6 +333,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         out[i * 2 + 1] = mix;
     }
 
+    if (playing) {
+        mSampleCounter.store(counter, std::memory_order_relaxed);
+    }
     mMasterPeak.store(peak, std::memory_order_relaxed);
     return oboe::DataCallbackResult::Continue;
 }

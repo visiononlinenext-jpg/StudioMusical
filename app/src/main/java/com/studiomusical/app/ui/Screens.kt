@@ -40,8 +40,15 @@ fun TransportBar(
     onRecord: () -> Unit,
     onLoop: () -> Unit,
     onMetronome: () -> Unit,
-    onBpmChange: (Int) -> Unit
+    onBpmChange: (Int) -> Unit,
+    onOpenAudioRouting: () -> Unit
 ) {
+    val totalSec = state.playheadSeconds.toInt()
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    val centis = ((state.playheadSeconds - totalSec) * 100).toInt().coerceIn(0, 99)
+    val timecode = String.format("%02d:%02d:%02d", mins, secs, centis)
+
     Surface(
         color = SurfaceDark,
         tonalElevation = 6.dp,
@@ -53,14 +60,20 @@ fun TransportBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("00:42:10", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(timecode, color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(
                     "${state.bpm} BPM · ${state.musicalKey}",
                     color = TextSecondary,
                     fontSize = 13.sp,
                     modifier = Modifier.clickable { onBpmChange(state.bpm + 2) }
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.HeadsetMic,
+                        contentDescription = "Micro & Écoute",
+                        tint = AccentPink,
+                        modifier = Modifier.size(22.dp).clickable { onOpenAudioRouting() }
+                    )
                     Icon(Icons.Default.Undo, contentDescription = "Annuler", tint = TextSecondary, modifier = Modifier.size(20.dp))
                     Icon(Icons.Default.Redo, contentDescription = "Rétablir", tint = TextSecondary, modifier = Modifier.size(20.dp))
                 }
@@ -112,7 +125,7 @@ fun TransportBar(
 }
 
 @Composable
-fun ProjetsScreen(state: StudioUiState, onSelectTemplate: (String) -> Unit) {
+fun ProjetsScreen(state: StudioUiState, onSelectTemplate: (String) -> Unit, onImportBeat: () -> Unit) {
     val templates = listOf(
         "Afrobeat" to AccentPink,
         "Rap" to AccentViolet,
@@ -164,7 +177,7 @@ fun ProjetsScreen(state: StudioUiState, onSelectTemplate: (String) -> Unit) {
                             .clip(RoundedCornerShape(12.dp))
                             .background(SurfaceDark)
                             .border(1.dp, SurfaceElevated, RoundedCornerShape(12.dp))
-                            .clickable { }
+                            .clickable { onImportBeat() }
                     ) {
                         Text("Importer", color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
@@ -302,7 +315,12 @@ fun BeatScreen(
 }
 
 @Composable
-fun StudioScreen(state: StudioUiState) {
+fun StudioScreen(
+    state: StudioUiState,
+    onAddTrack: () -> Unit,
+    onToggleMute: (Int) -> Unit,
+    onToggleSolo: (Int) -> Unit
+) {
     val actions = listOf("Sélect.", "Couper", "Fondu", "Copier", "+ Piste")
     var selectedAction by remember { mutableStateOf("Sélect.") }
     val trackColors = listOf(AccentViolet, AccentPink, AccentCyan, AccentGreen, AccentPink)
@@ -319,7 +337,10 @@ fun StudioScreen(state: StudioUiState) {
                         .height(38.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (sel) AccentViolet else SurfaceDark)
-                        .clickable { selectedAction = act }
+                        .clickable {
+                            selectedAction = act
+                            if (act == "+ Piste") onAddTrack()
+                        }
                         .padding(horizontal = 12.dp)
                 ) {
                     Text(act, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -348,11 +369,19 @@ fun StudioScreen(state: StudioUiState) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(SurfaceElevated)
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (track.muted) RecordRed else SurfaceElevated)
+                                    .clickable { onToggleMute(track.id) }
                             ) { Text("M", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.size(26.dp).clip(RoundedCornerShape(6.dp)).background(SurfaceElevated)
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (track.solo) AccentCyan else SurfaceElevated)
+                                    .clickable { onToggleSolo(track.id) }
                             ) { Text("S", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
@@ -471,7 +500,8 @@ fun MixScreen(
     onTrackVolume: (Int, Float) -> Unit,
     onToggleMute: (Int) -> Unit,
     onToggleSolo: (Int) -> Unit,
-    onMasterVolume: (Float) -> Unit
+    onMasterVolume: (Float) -> Unit,
+    onExportWav: () -> Unit
 ) {
     var subTab by remember { mutableStateOf("Console") }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
@@ -554,7 +584,7 @@ fun MixScreen(
             else -> {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     listOf("WAV 24-bit / 48 kHz", "MP3 320 kbps", "FLAC Sans perte", "AAC 256 kbps", "Stems multipistes (ZIP)").forEach { fmt ->
-                        Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), modifier = Modifier.fillMaxWidth().clickable { }) {
+                        Card(colors = CardDefaults.cardColors(containerColor = SurfaceDark), modifier = Modifier.fillMaxWidth().clickable { onExportWav() }) {
                             Row(modifier = Modifier.padding(16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(fmt, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                                 Icon(Icons.Default.FileUpload, contentDescription = null, tint = AccentCyan)
@@ -565,4 +595,74 @@ fun MixScreen(
             }
         }
     }
+}
+
+@Composable
+fun AudioRoutingDialog(
+    state: StudioUiState,
+    onSelectInput: (com.studiomusical.app.audio.AudioDeviceItem) -> Unit,
+    onSelectOutput: (com.studiomusical.app.audio.AudioDeviceItem) -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Micro & Écoute", color = TextPrimary, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onRefresh) { Text("Actualiser", color = AccentCyan) }
+            }
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Microphone (Entrée)", color = AccentPink, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                state.inputDevices.forEach { dev ->
+                    val sel = dev.id == state.selectedInputId
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) AccentViolet.copy(0.3f) else SurfaceElevated)
+                            .clickable { onSelectInput(dev) }
+                            .padding(10.dp)
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = if (sel) AccentPink else TextSecondary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(dev.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(dev.typeLabel, color = TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Écoute / Casque (Sortie)", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                state.outputDevices.forEach { dev ->
+                    val sel = dev.id == state.selectedOutputId
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) AccentCyan.copy(0.25f) else SurfaceElevated)
+                            .clickable { onSelectOutput(dev) }
+                            .padding(10.dp)
+                    ) {
+                        Icon(Icons.Default.Headphones, contentDescription = null, tint = if (sel) AccentCyan else TextSecondary)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(dev.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(dev.typeLabel, color = TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = AccentViolet)) {
+                Text("Fermer")
+            }
+        }
+    )
 }

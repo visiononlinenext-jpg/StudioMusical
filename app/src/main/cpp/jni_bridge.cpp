@@ -16,6 +16,16 @@ Java_com_studiomusical_app_audio_NativeAudioEngine_nativeStop(JNIEnv *, jobject)
 }
 
 JNIEXPORT void JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeSetInputDevice(JNIEnv *, jobject, jint deviceId) {
+    gEngine.setInputDeviceId(deviceId);
+}
+
+JNIEXPORT void JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeSetOutputDevice(JNIEnv *, jobject, jint deviceId) {
+    gEngine.setOutputDeviceId(deviceId);
+}
+
+JNIEXPORT void JNICALL
 Java_com_studiomusical_app_audio_NativeAudioEngine_nativeSetPlaying(JNIEnv *, jobject, jboolean playing) {
     gEngine.setPlaying(playing == JNI_TRUE);
 }
@@ -50,6 +60,22 @@ Java_com_studiomusical_app_audio_NativeAudioEngine_nativeSetSequencerStep(JNIEnv
     gEngine.setSequencerStep(track, step, active == JNI_TRUE);
 }
 
+JNIEXPORT void JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeLoadTrackAudio(JNIEnv *env, jobject, jint trackIndex, jfloatArray data) {
+    if (!data) return;
+    jsize len = env->GetArrayLength(data);
+    jfloat *ptr = env->GetFloatArrayElements(data, nullptr);
+    if (ptr) {
+        gEngine.loadTrackAudio(trackIndex, ptr, len);
+        env->ReleaseFloatArrayElements(data, ptr, JNI_ABORT);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeSetTrackParams(JNIEnv *, jobject, jint trackIndex, jfloat volume, jboolean muted, jboolean solo) {
+    gEngine.setTrackParams(trackIndex, volume, muted == JNI_TRUE, solo == JNI_TRUE);
+}
+
 JNIEXPORT jfloat JNICALL
 Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetMasterPeak(JNIEnv *, jobject) {
     return gEngine.getMasterPeak();
@@ -68,6 +94,11 @@ Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetLatencyMs(JNIEnv *, 
 JNIEXPORT jint JNICALL
 Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetCurrentStep(JNIEnv *, jobject) {
     return gEngine.getCurrentStep();
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetPlayheadSeconds(JNIEnv *, jobject) {
+    return gEngine.getPlayheadSeconds();
 }
 
 } // extern "C"
