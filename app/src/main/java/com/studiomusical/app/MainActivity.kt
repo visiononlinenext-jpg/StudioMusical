@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         when (state.currentTab) {
                             StudioTab.PROJETS -> ProjetsScreen(state, viewModel::selectTemplate)
-                            StudioTab.BEAT -> BeatScreen(viewModel::triggerPad)
+                            StudioTab.BEAT -> BeatScreen(state, viewModel::triggerPad, viewModel::toggleSequencerStep)
                             StudioTab.STUDIO -> StudioScreen(state)
                             StudioTab.VOIX -> VoixScreen(state)
                             StudioTab.MIX -> MixScreen(

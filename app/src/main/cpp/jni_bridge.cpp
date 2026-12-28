@@ -45,14 +45,29 @@ Java_com_studiomusical_app_audio_NativeAudioEngine_nativeTriggerPad(JNIEnv *, jo
     gEngine.triggerPad(padIndex, velocity);
 }
 
+JNIEXPORT void JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeSetSequencerStep(JNIEnv *, jobject, jint track, jint step, jboolean active) {
+    gEngine.setSequencerStep(track, step, active == JNI_TRUE);
+}
+
 JNIEXPORT jfloat JNICALL
 Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetMasterPeak(JNIEnv *, jobject) {
     return gEngine.getMasterPeak();
 }
 
+JNIEXPORT jfloat JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetInputPeak(JNIEnv *, jobject) {
+    return gEngine.getInputPeak();
+}
+
 JNIEXPORT jint JNICALL
 Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetLatencyMs(JNIEnv *, jobject) {
     return gEngine.getLatencyMs();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetCurrentStep(JNIEnv *, jobject) {
+    return gEngine.getCurrentStep();
 }
 
 } // extern "C"

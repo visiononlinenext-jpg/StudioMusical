@@ -4,12 +4,16 @@
 #include <atomic>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace studiomusical {
 
 constexpr int32_t kSampleRate = 48000;
 constexpr int32_t kChannelCount = 2;
 constexpr int32_t kMaxVoices = 16;
+constexpr int32_t kSeqTracks = 4;
+constexpr int32_t kSeqSteps = 16;
+constexpr int32_t kRecordBufferSize = 48000 * 4; // 4 seconds lock-free ring buffer
 
 struct SynthVoice {
     std::atomic<bool> active{false};
@@ -28,6 +32,8 @@ public:
 
     bool start();
     void stop();
+    bool startRecordingStream();
+    void stopRecordingStream();
 
     void setPlaying(bool playing);
     void setRecording(bool recording);
@@ -37,10 +43,13 @@ public:
     void setMonitorEnabled(bool enabled);
     void setAutoTuneAmount(float amount);
     void triggerPad(int32_t padIndex, float velocity);
+    void setSequencerStep(int32_t track, int32_t step, bool active);
+    int32_t readRecordedSamples(float *dest, int32_t maxSamples);
 
     float getMasterPeak() const { return mMasterPeak.load(std::memory_order_relaxed); }
     float getInputPeak() const { return mInputPeak.load(std::memory_order_relaxed); }
     int32_t getLatencyMs() const { return mLatencyMs.load(std::memory_order_relaxed); }
+    int32_t getCurrentStep() const { return mCurrentStep.load(std::memory_order_relaxed); }
 
     oboe::DataCallbackResult onAudioReady(
         oboe::AudioStream *audioStream,
@@ -64,6 +73,7 @@ private:
     std::atomic<float> mMasterPeak{0.0f};
     std::atomic<float> mInputPeak{0.0f};
     std::atomic<int32_t> mLatencyMs{10};
+    std::atomic<int32_t> mCurrentStep{0};
 
     uint64_t mSampleCounter{0};
     float mMetronomeEnv{0.0f};
@@ -71,7 +81,13 @@ private:
     bool mMetronomeAccent{false};
 
     std::array<SynthVoice, kMaxVoices> mVoices;
+    std::array<std::array<std::atomic<bool>, kSeqSteps>, kSeqTracks> mSeqGrid{};
     uint32_t mNoiseSeed{22222};
+
+    // Lock-free SPSC ring buffer for microphone recording
+    std::array<float, kRecordBufferSize> mRecordBuffer{};
+    std::atomic<int32_t> mWriteIndex{0};
+    std::atomic<int32_t> mReadIndex{0};
 
     float nextNoise();
     float softClip(float x);

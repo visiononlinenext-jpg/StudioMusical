@@ -215,7 +215,11 @@ fun TemplateCard(name: String, color: Color, selected: Boolean, modifier: Modifi
 }
 
 @Composable
-fun BeatScreen(onTriggerPad: (Int) -> Unit) {
+fun BeatScreen(
+    state: StudioUiState,
+    onTriggerPad: (Int) -> Unit,
+    onToggleStep: (Int, Int) -> Unit
+) {
     var subTab by remember { mutableStateOf("Pads") }
     val subTabs = listOf("Pads", "Séquenceur", "Piano roll", "Synthé")
     val padNames = listOf(
@@ -281,13 +285,14 @@ fun BeatScreen(onTriggerPad: (Int) -> Unit) {
                 Text(label, color = TextSecondary, fontSize = 11.sp, modifier = Modifier.width(46.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1f)) {
                     for (step in 0 until 16) {
-                        val active = (rIdx == 0 && step % 4 == 0) || (rIdx == 1 && (step == 4 || step == 12)) || (rIdx == 2 && step % 2 == 0) || (rIdx == 3 && (step == 0 || step == 7 || step == 10))
+                        val active = state.sequencerGrid.getOrNull(rIdx)?.getOrNull(step) == true
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(22.dp)
+                                .height(26.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(if (active) color else SurfaceElevated)
+                                .clickable { onToggleStep(rIdx, step) }
                         )
                     }
                 }
