@@ -96,6 +96,17 @@ Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetCurrentStep(JNIEnv *
     return gEngine.getCurrentStep();
 }
 
+JNIEXPORT jint JNICALL
+Java_com_studiomusical_app_audio_NativeAudioEngine_nativeReadRecordedSamples(JNIEnv *env, jobject, jfloatArray dest) {
+    if (!dest) return 0;
+    jsize maxLen = env->GetArrayLength(dest);
+    jfloat *ptr = env->GetFloatArrayElements(dest, nullptr);
+    if (!ptr) return 0;
+    int32_t readCount = gEngine.readRecordedSamples(ptr, maxLen);
+    env->ReleaseFloatArrayElements(dest, ptr, 0);
+    return readCount;
+}
+
 JNIEXPORT jfloat JNICALL
 Java_com_studiomusical_app_audio_NativeAudioEngine_nativeGetPlayheadSeconds(JNIEnv *, jobject) {
     return gEngine.getPlayheadSeconds();

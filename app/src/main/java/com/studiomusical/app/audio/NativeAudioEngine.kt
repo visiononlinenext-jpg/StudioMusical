@@ -22,5 +22,6 @@ object NativeAudioEngine {
     external fun nativeGetInputPeak(): Float
     external fun nativeGetLatencyMs(): Int
     external fun nativeGetCurrentStep(): Int
+    external fun nativeReadRecordedSamples(dest: FloatArray): Int
     external fun nativeGetPlayheadSeconds(): Float
 }
